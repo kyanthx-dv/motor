@@ -4,12 +4,28 @@
 //   node tests/gerar-vetores.js --verificar <pasta>     regenera na memória e compara com o que está em <pasta>
 // Erros são comparados por CÓDIGO (tabela abaixo), nunca pela mensagem em português.
 const fs = require('fs'), vm = require('vm'), path = require('path');
-for (const f of ['events', 'scene', 'variaveis', 'listas', 'serializer'])
+for (const f of ['events', 'scene', 'variaveis', 'listas', 'serializer', 'systems/hierarquia'])
   vm.runInThisContext(fs.readFileSync(path.join(__dirname, '..', 'core', f + '.js'), 'utf8'));
 const C = globalThis.Core;
 
 // Mensagem do JS -> código estável. A 1ª regra que casar vale. Mensagem sem regra = o gerador falha (nada escapa sem código).
 const CODIGOS = [
+  [/^nome de variável inválido/, 'variavel_nome_invalido'],
+  [/^variável já declarada/, 'variavel_ja_declarada'],
+  [/^valor inicial de/, 'variavel_valor_invalido'],
+  [/^variável não declarada/, 'variavel_inexistente'],
+  [/^variável ".*" é /, 'variavel_tipo_incompativel'],
+  [/^somar só funciona/, 'variavel_nao_numerica'],
+  [/^nome de lista inválido/, 'lista_nome_invalido'],
+  [/^limite de \d+ listas/, 'lista_limite'],
+  [/^item da lista/, 'lista_item_invalido'],
+  [/^lista ".*" cheia/, 'lista_cheia'],
+  [/^posição .* fora da lista/, 'lista_posicao_invalida'],
+  [/^save inválido: estado\.vars/, 'vars_invalido'],
+  [/^save inválido: variável /, 'vars_invalido'],
+  [/^save inválido: estado\.listas/, 'listas_invalido'],
+  [/^save inválido: nome de lista/, 'listas_invalido'],
+  [/^save inválido: lista /, 'listas_invalido'],
   [/^create precisa de um objeto/, 'create_dados_invalidos'],
   [/^id de entidade precisa ser um inteiro/, 'id_invalido'],
   [/^id de entidade duplicado/, 'id_duplicado'],
@@ -36,7 +52,7 @@ const J = v => JSON.parse(JSON.stringify(v === undefined ? null : v));
 function estadoDe(s) {
   return { proximo_id: s.nextId, ids: [...s.entities.keys()], remover: [...s._remover].sort((a, b) => a - b), jogando: s.jogando };
 }
-function executar(s, p) {
+function executar(s, p, V, L) {
   switch (p.op) {
     case 'create': return J(s.create(p.dados));
     case 'get': return J(s.get(p.id) || null);
@@ -51,15 +67,37 @@ function executar(s, p) {
     case 'estado': s.estado = J(p.valor); return null;
     case 'serializar': return J(C.Serializer.paraJSON(s));
     case 'carregar': C.Serializer.deJSON(s, J(p.dados)); return null;
+    case 'var_declarar': return J(V.declarar(p.nome, p.valor));
+    case 'var_ler': return J(V.ler(p.nome));
+    case 'var_definir': return J(V.definir(p.nome, p.valor));
+    case 'var_somar': return J(p.n === undefined ? V.somar(p.nome) : V.somar(p.nome, p.n));
+    case 'var_remover': V.remover(p.nome); return null;
+    case 'var_todas': return J(V.todas());
+    case 'var_tipo': return J(V.tipo(p.nome));
+    case 'var_existe': return V.existe(p.nome);
+    case 'lista_garantir': return J(L.garantir(p.nome));
+    case 'lista_nomes': return J(L.nomes());
+    case 'lista_tamanho': return L.tamanho(p.nome);
+    case 'lista_item': return J(L.item(p.nome, p.i));
+    case 'lista_todos': return J(L.todos(p.nome));
+    case 'lista_contem': return L.contem(p.nome, p.valor);
+    case 'lista_adicionar': return L.adicionar(p.nome, p.valor);
+    case 'lista_definir': L.definir(p.nome, p.i, p.valor); return null;
+    case 'lista_remover': return J(L.remover(p.nome, p.i));
+    case 'lista_limpar': L.limpar(p.nome); return null;
+    case 'hierarquia': C.Systems.hierarquia(s); return null;
     default: throw new Error('op desconhecida: ' + p.op);
   }
 }
 function gravar(nome, descricao, passos) {
-  const s = new C.Scene();
+  const s = new C.Scene(), log = [];
+  const eng = { scene: s, events: { emit: (n, d) => log.push([n, J(d)]) }, aleatorio: () => 0 };
+  const V = new C.Variaveis(eng), L = new C.Listas(eng);
   return { nome, descricao, passos: passos.map(p => {
     const r = { ...p };
-    try { r.espera = { ok: executar(s, p) }; }
+    try { r.espera = { ok: executar(s, p, V, L) }; }
     catch (e) { r.espera = { erro: codigoDe(e.message) }; }
+    if (log.length) r.espera.eventos = log.splice(0);
     r.espera.estado = estadoDe(s);
     return r;
   }) };
@@ -175,6 +213,69 @@ const CENARIOS = [
   ['clonar_ajuste_invalido_consome_id', 'Ajuste inválido no clonar é recusado pela validação do create, mas o id já foi consumido.',
     [cr({ nome: 'm', Transform: { x: 0, y: 0 } }), { op: 'clonar', origem: 1, ajustes: { x: 'a' } },
      { op: 'clonar', origem: 1, ajustes: { y: null } }, { op: 'clonar', origem: 1, ajustes: { x: 9 } }, { op: 'query', comp: [] }]],
+  ['variaveis_basico', 'Declarar, ler, definir, somar; definir com o mesmo valor não emite evento; eventos saem na ordem.',
+    [{ op: 'var_declarar', nome: 'pontos', valor: 0 }, { op: 'var_declarar', nome: 'vidas', valor: 3 }, { op: 'var_declarar', nome: 'texto', valor: 'oi' },
+     { op: 'var_declarar', nome: 'ativo', valor: true }, { op: 'var_ler', nome: 'pontos' }, { op: 'var_definir', nome: 'pontos', valor: 10 },
+     { op: 'var_definir', nome: 'pontos', valor: 10 }, { op: 'var_somar', nome: 'pontos', n: 5 }, { op: 'var_somar', nome: 'vidas' },
+     { op: 'var_somar', nome: 'vidas', n: -0.5 }, { op: 'var_todas' }, { op: 'var_tipo', nome: 'texto' }, { op: 'var_tipo', nome: 'nada' },
+     { op: 'var_existe', nome: 'ativo' }, { op: 'var_existe', nome: 'nada' }, { op: 'serializar' }]],
+  ['variaveis_erros', 'Nome inválido, duplicada, valor inválido, tipo diferente, inexistente, soma em não numérica, overflow.',
+    [{ op: 'var_declarar', nome: '1a', valor: 1 }, { op: 'var_declarar', nome: 'a-b', valor: 1 }, { op: 'var_declarar', nome: 'x', valor: 1 },
+     { op: 'var_declarar', nome: 'x', valor: 2 }, { op: 'var_declarar', nome: 'y', valor: null }, { op: 'var_declarar', nome: 'z', valor: [] },
+     { op: 'var_ler', nome: 'nada' }, { op: 'var_definir', nome: 'x', valor: 'texto' }, { op: 'var_definir', nome: 'x', valor: null },
+     { op: 'var_definir', nome: 'nada', valor: 1 }, { op: 'var_declarar', nome: 't', valor: 'a' }, { op: 'var_somar', nome: 't', n: 1 },
+     { op: 'var_somar', nome: 'nada' }, { op: 'var_declarar', nome: 'g', valor: 1e308 }, { op: 'var_somar', nome: 'g', n: 1e308 },
+     { op: 'var_remover', nome: 'nada' }, { op: 'var_remover', nome: 'x' }, { op: 'var_ler', nome: 'x' }, { op: 'var_todas' }]],
+  ['variaveis_ler_cria_o_mapa', 'COMPORTAMENTO ATUAL: até uma leitura que falha cria estado.vars vazio.',
+    [{ op: 'serializar' }, { op: 'var_ler', nome: 'nada' }, { op: 'serializar' }, { op: 'var_existe', nome: 'a' }, { op: 'clear' }, { op: 'serializar' }]],
+  ['variaveis_no_save', 'estado.vars é validado ao carregar: objeto, nomes válidos, valores número/texto/booleano.',
+    [{ op: 'carregar', dados: { formato: 1, estado: { vars: { a: 1, b: 'x', c: false } }, entidades: [] } }, { op: 'var_ler', nome: 'b' },
+     { op: 'carregar', dados: { formato: 1, estado: { vars: { '1a': 1 } }, entidades: [] } },
+     { op: 'carregar', dados: { formato: 1, estado: { vars: { a: null } }, entidades: [] } },
+     { op: 'carregar', dados: { formato: 1, estado: { vars: { a: [] } }, entidades: [] } },
+     { op: 'carregar', dados: { formato: 1, estado: { vars: [] }, entidades: [] } },
+     { op: 'carregar', dados: { formato: 1, estado: { vars: 5 }, entidades: [] } }, { op: 'var_todas' }]],
+  ['listas_basico', 'Garantir, adicionar, ler, trocar, remover, limpar; leituras tolerantes devolvem nulo/vazio.',
+    [{ op: 'lista_garantir', nome: 'inv' }, { op: 'lista_adicionar', nome: 'inv', valor: 1 }, { op: 'lista_adicionar', nome: 'inv', valor: 'espada' },
+     { op: 'lista_adicionar', nome: 'inv', valor: true }, { op: 'lista_adicionar', nome: 'novo', valor: 7 }, { op: 'lista_tamanho', nome: 'inv' },
+     { op: 'lista_item', nome: 'inv', i: 0 }, { op: 'lista_item', nome: 'inv', i: 1 }, { op: 'lista_item', nome: 'inv', i: 5 },
+     { op: 'lista_item', nome: 'inv', i: -1 }, { op: 'lista_item', nome: 'inv', i: 1.5 }, { op: 'lista_todos', nome: 'inv' },
+     { op: 'lista_contem', nome: 'inv', valor: 'espada' }, { op: 'lista_contem', nome: 'inv', valor: 'nada' }, { op: 'lista_contem', nome: 'inv', valor: '1' },
+     { op: 'lista_contem', nome: 'inv', valor: 1 }, { op: 'lista_definir', nome: 'inv', i: 1, valor: 'escudo' }, { op: 'lista_remover', nome: 'inv', i: 0 },
+     { op: 'lista_todos', nome: 'inv' }, { op: 'lista_nomes' }, { op: 'lista_limpar', nome: 'inv' }, { op: 'lista_tamanho', nome: 'inv' },
+     { op: 'lista_tamanho', nome: 'nada' }, { op: 'lista_item', nome: 'nada', i: 0 }, { op: 'lista_todos', nome: 'nada' }, { op: 'lista_limpar', nome: 'nada' },
+     { op: 'serializar' }]],
+  ['listas_erros', 'Nome inválido, item inválido, posição fora da lista; escrita falha não deixa lista nova com item ruim.',
+    [{ op: 'lista_garantir', nome: '1a' }, { op: 'lista_adicionar', nome: 'a-b', valor: 1 }, { op: 'lista_adicionar', nome: 'l', valor: null },
+     { op: 'lista_adicionar', nome: 'l', valor: [] }, { op: 'lista_adicionar', nome: 'l', valor: 'x'.repeat(201) }, { op: 'lista_adicionar', nome: 'l', valor: 'x'.repeat(200) },
+     { op: 'lista_definir', nome: 'l', i: 3, valor: 1 }, { op: 'lista_definir', nome: 'l', i: 0, valor: null }, { op: 'lista_definir', nome: 'l', i: -1, valor: 1 },
+     { op: 'lista_definir', nome: 'l', i: 0.5, valor: 1 }, { op: 'lista_remover', nome: 'l', i: 1 }, { op: 'lista_remover', nome: 'nada', i: 0 }, { op: 'lista_nomes' }]],
+  ['listas_no_save', 'estado.listas é validado ao carregar: objeto, nomes válidos, arrays com itens válidos.',
+    [{ op: 'carregar', dados: { formato: 1, estado: { listas: { a: [1, 'x', true], b: [] } }, entidades: [] } }, { op: 'lista_todos', nome: 'a' },
+     { op: 'carregar', dados: { formato: 1, estado: { listas: { '1a': [] } }, entidades: [] } },
+     { op: 'carregar', dados: { formato: 1, estado: { listas: { a: 'x' } }, entidades: [] } },
+     { op: 'carregar', dados: { formato: 1, estado: { listas: { a: [null] } }, entidades: [] } },
+     { op: 'carregar', dados: { formato: 1, estado: { listas: { a: [[1]] } }, entidades: [] } },
+     { op: 'carregar', dados: { formato: 1, estado: { listas: [] }, entidades: [] } }, { op: 'lista_nomes' }]],
+  ['hierarquia_basica', 'Filho segue o pai (posição = pai + dx/dy); pais atualizam antes dos filhos mesmo criados depois; px/py acompanham.',
+    [cr({ nome: 'avo', Transform: { x: 100, y: 100 } }), cr({ nome: 'neto', Transform: { x: 0, y: 0 }, Pai: { id: 3, dx: 1, dy: 1 } }),
+     cr({ nome: 'filho', Transform: { x: 0, y: 0 }, Pai: { id: 1, dx: 10, dy: -5 } }), cr({ nome: 'solto', Transform: { x: 7, y: 7 } }),
+     { op: 'hierarquia' }, { op: 'get', id: 2 }, { op: 'get', id: 3 }, { op: 'get', id: 4 }, { op: 'serializar' }]],
+  ['hierarquia_px_py_do_pai', 'Se o pai tem px/py (interpolação), o filho usa esses valores como base de px/py.',
+    [cr({ nome: 'pai', Transform: { x: 10, y: 20, px: 8, py: 18 } }), cr({ nome: 'filho', Transform: { x: 0, y: 0 }, Pai: { id: 1, dx: 2, dy: 3 } }),
+     { op: 'hierarquia' }, { op: 'get', id: 2 }, { op: 'hierarquia' }, { op: 'get', id: 2 }]],
+  ['hierarquia_girar', 'Pai.girar rotaciona (dx, dy) pela rotação do pai e soma Pai.rot (comparação com tolerância 1e-9).',
+    [cr({ nome: 'pai', Transform: { x: 0, y: 0, rot: Math.PI / 2 } }), cr({ nome: 'filho', Transform: { x: 0, y: 0 }, Pai: { id: 1, dx: 10, dy: 0, girar: true, rot: 0.5 } }),
+     cr({ nome: 'sem_rot', Transform: { x: 5, y: 5 } }), cr({ nome: 'neto', Transform: { x: 0, y: 0 }, Pai: { id: 3, dx: 0, dy: 4, girar: true } }),
+     { op: 'hierarquia' }, { op: 'get', id: 2 }, { op: 'get', id: 4 }]],
+  ['hierarquia_casos_limite', 'Pai sem Transform ou inexistente e ciclo são ignorados; pai marcado para remoção ainda vale; Modelo some com jogando.',
+    [cr({ nome: 'sem_transform' }), cr({ nome: 'f1', Transform: { x: 1, y: 1 }, Pai: { id: 1, dx: 5, dy: 5 } }),
+     cr({ nome: 'f2', Transform: { x: 2, y: 2 }, Pai: { id: 99, dx: 5, dy: 5 } }),
+     cr({ nome: 'ciclo_a', Transform: { x: 3, y: 3 }, Pai: { id: 5, dx: 1, dy: 1 } }), cr({ nome: 'ciclo_b', Transform: { x: 4, y: 4 }, Pai: { id: 4, dx: 1, dy: 1 } }),
+     cr({ nome: 'pai', Transform: { x: 50, y: 50 } }), cr({ nome: 'f3', Transform: { x: 0, y: 0 }, Pai: { id: 6, dx: 1, dy: 2 } }),
+     cr({ nome: 'molde', Modelo: {}, Transform: { x: 0, y: 0 }, Pai: { id: 6, dx: 9, dy: 9 } }),
+     { op: 'destroy', id: 6 }, { op: 'jogar', valor: true }, { op: 'hierarquia' },
+     { op: 'get', id: 2 }, { op: 'get', id: 3 }, { op: 'get', id: 4 }, { op: 'get', id: 5 }, { op: 'get', id: 7 }, { op: 'get', id: 8 }]],
   ['serializer_ids_e_contador', 'Entidades sem id recebem o próximo; id explícito sobe o contador; carregar zera as marcações de remoção.',
     [cr({ nome: 'antes' }), { op: 'destroy', id: 1 },
      { op: 'carregar', dados: { formato: 1, entidades: [{ nome: 'a' }, { id: 7, nome: 'b' }, { nome: 'c' }] } },
