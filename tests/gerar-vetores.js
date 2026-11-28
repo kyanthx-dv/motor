@@ -4,12 +4,15 @@
 //   node tests/gerar-vetores.js --verificar <pasta>     regenera na memória e compara com o que está em <pasta>
 // Erros são comparados por CÓDIGO (tabela abaixo), nunca pela mensagem em português.
 const fs = require('fs'), vm = require('vm'), path = require('path');
-for (const f of ['events', 'scene', 'variaveis', 'listas', 'serializer', 'systems/hierarquia'])
+for (const f of ['events', 'scene', 'variaveis', 'listas', 'serializer', 'systems/hierarquia', 'systems/animacao', 'systems/camera', 'systems/tiles', 'systems/caminho'])
   vm.runInThisContext(fs.readFileSync(path.join(__dirname, '..', 'core', f + '.js'), 'utf8'));
 const C = globalThis.Core;
 
 // Mensagem do JS -> código estável. A 1ª regra que casar vale. Mensagem sem regra = o gerador falha (nada escapa sem código).
 const CODIGOS = [
+  [/Animacao ".*": quadros precisa/, 'animacao_quadros_invalido'],
+  [/Animacao ".*": fps precisa ser maior/, 'animacao_fps_invalido'],
+  [/^tile -?[\d.]+ fora da paleta/, 'tile_fora_da_paleta'],
   [/^nome de variável inválido/, 'variavel_nome_invalido'],
   [/^variável já declarada/, 'variavel_ja_declarada'],
   [/^valor inicial de/, 'variavel_valor_invalido'],
@@ -52,7 +55,9 @@ const J = v => JSON.parse(JSON.stringify(v === undefined ? null : v));
 function estadoDe(s) {
   return { proximo_id: s.nextId, ids: [...s.entities.keys()], remover: [...s._remover].sort((a, b) => a - b), jogando: s.jogando };
 }
-function executar(s, p, V, L) {
+function executar(s, p, V, L, eng) {
+  const ctx = () => ({ engine: eng, scene: s, events: eng.events, tela: p.tela || { largura: 800, altura: 450 } });
+  const ent = id => s.get(id);
   switch (p.op) {
     case 'create': return J(s.create(p.dados));
     case 'get': return J(s.get(p.id) || null);
@@ -86,6 +91,18 @@ function executar(s, p, V, L) {
     case 'lista_remover': return J(L.remover(p.nome, p.i));
     case 'lista_limpar': L.limpar(p.nome); return null;
     case 'hierarquia': C.Systems.hierarquia(s); return null;
+    case 'ler_estado': return J(s.estado);
+    case 'animacao': C.Systems.animacao(s, p.dt); return null;
+    case 'camera': C.Systems.camera(s, p.dt, ctx()); return null;
+    case 'tiles': C.Systems.tiles(s); return null;
+    case 'tile_em': return C.Tiles.em(ent(p.id), p.x, p.y);
+    case 'tile_definir': return C.Tiles.definir(s, ent(p.id), p.x, p.y, p.k);
+    case 'tile_mascara': return C.Tiles.mascara(ent(p.id).Tiles, p.c, p.r);
+    case 'caminho_achar': return J(C.Caminho.achar(s, p.de, p.para, p.opcoes));
+    case 'caminho_ir': return C.Caminho.ir(s, ent(p.id), p.x, p.y, p.vel, p.opcoes);
+    case 'pos': ent(p.id).Transform.x = p.x; ent(p.id).Transform.y = p.y; return null;
+    case 'caminho_parar': C.Caminho.parar(ent(p.id)); return null;
+    case 'caminho': C.Systems.caminho(s, p.dt, ctx()); return null;
     default: throw new Error('op desconhecida: ' + p.op);
   }
 }
@@ -95,7 +112,7 @@ function gravar(nome, descricao, passos) {
   const V = new C.Variaveis(eng), L = new C.Listas(eng);
   return { nome, descricao, passos: passos.map(p => {
     const r = { ...p };
-    try { r.espera = { ok: executar(s, p, V, L) }; }
+    try { r.espera = { ok: executar(s, p, V, L, eng) }; }
     catch (e) { r.espera = { erro: codigoDe(e.message) }; }
     if (log.length) r.espera.eventos = log.splice(0);
     r.espera.estado = estadoDe(s);
@@ -105,6 +122,8 @@ function gravar(nome, descricao, passos) {
 
 const cr = dados => ({ op: 'create', dados });
 const attrs = n => { const o = {}; for (let i = 0; i < n; i++) o['k' + i] = i; return o; };
+const mapa = (dados, extra = {}) => cr({ nome: 'mapa', Transform: { x: 0, y: 0 }, Tiles: { tamanho: 10, colunas: 5, linhas: 4, paleta: [{ cor: 'g', solido: true }, { cor: 'a' }], dados, ...extra } });
+const L0 = [0,0,0,0,0, 0,1,1,0,0, 0,0,0,0,0, 1,1,0,2,1];
 const CENARIOS = [
   ['create_ids_automaticos', 'Sem id usa o próximo; nome ausente vira texto vazio.',
     [cr({ nome: 'a' }), cr({ nome: 'b', Transform: { x: 1, y: 2 } }), cr({})]],
@@ -276,6 +295,60 @@ const CENARIOS = [
      cr({ nome: 'molde', Modelo: {}, Transform: { x: 0, y: 0 }, Pai: { id: 6, dx: 9, dy: 9 } }),
      { op: 'destroy', id: 6 }, { op: 'jogar', valor: true }, { op: 'hierarquia' },
      { op: 'get', id: 2 }, { op: 'get', id: 3 }, { op: 'get', id: 4 }, { op: 'get', id: 5 }, { op: 'get', id: 7 }, { op: 'get', id: 8 }]],
+  ['animacao_basico', 'Avança tempo/quadro/linha; troca de animação reinicia; repetir:false trava no último quadro e marca terminou; sem definição é ignorada.',
+    [cr({ nome: 'a', Animacao: { atual: 'andar', animacoes: { andar: { linha: 2, quadros: 4, fps: 10 }, pulo: { quadros: 3, repetir: false } } } }),
+     cr({ nome: 'b', Animacao: { atual: 'nada', animacoes: { andar: { quadros: 2 } } } }),
+     { op: 'animacao', dt: 0.05 }, { op: 'get', id: 1 }, { op: 'animacao', dt: 0.1 }, { op: 'animacao', dt: 0.1 }, { op: 'get', id: 1 }, { op: 'animacao', dt: 0.25 }, { op: 'get', id: 1 },
+     { op: 'get', id: 2 },
+     cr({ nome: 'c', Animacao: { atual: 'pulo', animacoes: { pulo: { quadros: 3, repetir: false } } } }),
+     { op: 'animacao', dt: 0.1 }, { op: 'get', id: 3 }, { op: 'animacao', dt: 0.1 }, { op: 'animacao', dt: 0.1 }, { op: 'animacao', dt: 0.1 }, { op: 'get', id: 3 }]],
+  ['animacao_padroes_e_erros', 'fps padrão 8, quadros 1; quadros/fps inválidos são recusados pela validação.',
+    [cr({ nome: 'a', Animacao: { atual: 'x', animacoes: { x: { quadros: 1 } } } }), { op: 'animacao', dt: 0.5 }, { op: 'get', id: 1 },
+     cr({ nome: 'b', Animacao: { atual: 'x', animacoes: { x: { quadros: 0 } } } }), cr({ nome: 'c', Animacao: { atual: 'x', animacoes: { x: { quadros: 2, fps: 0 } } } }),
+     { op: 'query', comp: ['Animacao'] }]],
+  ['camera_seguir_e_limites', 'Suavização exponencial até o alvo; modo restrito prende dentro dos limites; px/py guardam a posição anterior.',
+    [cr({ nome: 'heroi', Transform: { x: 300, y: 200 } }),
+     { op: 'estado', valor: { camera: { x: 0, y: 0, zoom: 1, seguir: 'heroi', suavizar: 8 } } },
+     { op: 'camera', dt: 0.1 }, { op: 'ler_estado' }, { op: 'camera', dt: 0.1 }, { op: 'ler_estado' },
+     { op: 'estado', valor: { camera: { x: 0, y: 0, zoom: 2, seguir: 'heroi', modo: 'restrito', limites: { x0: 0, y0: 0, x1: 1000, y1: 800 } } } },
+     { op: 'camera', dt: 1 }, { op: 'ler_estado' }, { op: 'serializar' }]],
+  ['camera_modos_e_alvos', 'fixo/arrastar não andam; seguir ignora limites; @ator usa estado.atorPrincipal; alvo inexistente não anda; mundo menor que a tela centraliza.',
+    [cr({ nome: 'heroi', Transform: { x: 100, y: 100 } }),
+     { op: 'estado', valor: { camera: { x: 5, y: 6, modo: 'fixo', seguir: 'heroi' } } }, { op: 'camera', dt: 1 }, { op: 'ler_estado' },
+     { op: 'estado', valor: { camera: { x: 5, y: 6, modo: 'arrastar', seguir: 'heroi' } } }, { op: 'camera', dt: 1 }, { op: 'ler_estado' },
+     { op: 'estado', valor: { atorPrincipal: 'heroi', camera: { x: 0, y: 0, modo: 'seguir', seguir: '@ator', suavizar: 100, limites: { x0: 0, y0: 0, x1: 10, y1: 10 } } } }, { op: 'camera', dt: 1 }, { op: 'ler_estado' },
+     { op: 'estado', valor: { camera: { x: 0, y: 0, seguir: 'ninguem' } } }, { op: 'camera', dt: 1 }, { op: 'ler_estado' },
+     { op: 'estado', valor: { camera: { x: 0, y: 0, seguir: 'heroi', suavizar: 100, limites: { x0: 0, y0: 0, x1: 300, y1: 200 } } } }, { op: 'camera', dt: 1 }, { op: 'ler_estado' },
+     { op: 'estado', valor: { camera: { x: 7, y: 7, seguir: 'heroi', suavizar: 100, limites: { x0: 10, y0: 10, x1: 10, y1: 50 } } } }, { op: 'camera', dt: 1, tela: { largura: 20, altura: 20 } }, { op: 'ler_estado' },
+     { op: 'estado', valor: {} }, { op: 'camera', dt: 1 }, { op: 'ler_estado' }]],
+  ['tiles_celulas_e_mascara', 'Tiles.em lê a célula do mundo (fora do mapa = 0); mascara conta vizinhos iguais N=1 L=2 S=4 O=8; definir valida a paleta.',
+    [mapa(L0), { op: 'tile_em', id: 1, x: 15, y: 15 }, { op: 'tile_em', id: 1, x: 0, y: 0 }, { op: 'tile_em', id: 1, x: -1, y: 5 }, { op: 'tile_em', id: 1, x: 49.9, y: 39.9 }, { op: 'tile_em', id: 1, x: 50, y: 5 },
+     { op: 'tile_mascara', id: 1, c: 1, r: 1 }, { op: 'tile_mascara', id: 1, c: 2, r: 1 }, { op: 'tile_mascara', id: 1, c: 0, r: 3 }, { op: 'tile_mascara', id: 1, c: 3, r: 0 },
+     { op: 'tile_definir', id: 1, x: 5, y: 5, k: 2 }, { op: 'tile_em', id: 1, x: 5, y: 5 },
+     { op: 'tile_definir', id: 1, x: 500, y: 5, k: 1 }, { op: 'tile_definir', id: 1, x: 5, y: 5, k: 3 }, { op: 'tile_definir', id: 1, x: 5, y: 5, k: -1 }, { op: 'tile_definir', id: 1, x: 5, y: 5, k: 0.5 },
+     { op: 'get', id: 1 }]],
+  ['tiles_colisores', 'O sistema gera 1 colisor por sequência horizontal de células sólidas (entidades _tile) uma única vez; pintar refaz os colisores.',
+    [mapa(L0), { op: 'tiles' }, { op: 'query', comp: ['Tile'] }, { op: 'get', id: 2 }, { op: 'get', id: 3 }, { op: 'get', id: 1 },
+     { op: 'tiles' }, { op: 'query', comp: ['Tile'] },
+     { op: 'tile_definir', id: 1, x: 35, y: 5, k: 1 }, { op: 'query', comp: ['Tile'] }, { op: 'get', id: 6 },
+     { op: 'tile_definir', id: 1, x: 5, y: 15, k: 0 }, { op: 'query', comp: ['Tile'] }, { op: 'flush' }, { op: 'query', comp: ['Tile'] }, { op: 'serializar' }]],
+  ['caminho_achar', 'A*: rota alisada em coordenadas do mundo; destino em parede vai à célula livre próxima; origem em parede ou sem caminho = null; raio dá folga.',
+    [mapa([0,0,0,0,0, 0,1,1,1,0, 0,0,0,0,0, 0,0,0,0,0]),
+     { op: 'caminho_achar', de: { x: 5, y: 5 }, para: { x: 45, y: 35 } }, { op: 'caminho_achar', de: { x: 5, y: 15 }, para: { x: 45, y: 15 } },
+     { op: 'caminho_achar', de: { x: 25, y: 15 }, para: { x: 25, y: 5 } }, { op: 'caminho_achar', de: { x: 25, y: 15 }, para: { x: 25, y: 5 }, opcoes: { raio: 4 } },
+     { op: 'caminho_achar', de: { x: 15, y: 15 }, para: { x: 25, y: 15 } }, { op: 'caminho_achar', de: { x: 5, y: 15 }, para: { x: 15, y: 15 } },
+     { op: 'caminho_achar', de: { x: 15, y: 15 }, para: { x: 15, y: 15 } }, { op: 'caminho_achar', de: { x: 5, y: 5 }, para: { x: 999, y: 999 } },]],
+  ['caminho_sem_saida', 'Parede total separa os lados: null; sem mapa também.',
+    [mapa([0,1,0,0,0, 0,1,0,0,0, 0,1,0,0,0, 0,1,0,0,0]), { op: 'caminho_achar', de: { x: 5, y: 5 }, para: { x: 45, y: 5 } },
+     { op: 'caminho_achar', de: { x: 25, y: 5 }, para: { x: 45, y: 35 } }, { op: 'destroy', id: 1 }, { op: 'flush' }, { op: 'caminho_achar', de: { x: 5, y: 5 }, para: { x: 45, y: 5 } }]],
+  ['caminho_seguir_rota', 'ir calcula e põe Rota+Velocity; o sistema move em direção ao ponto, avança pontos, ao chegar emite "chegou" e zera a velocidade; parar cancela.',
+    [mapa([0,0,0,0,0, 0,1,1,1,0, 0,0,0,0,0, 0,0,0,0,0]), cr({ nome: 'npc', Transform: { x: 5, y: 15 } }), cr({ nome: 'sem_pos' }),
+     { op: 'caminho_ir', id: 2, x: 45, y: 15, vel: 20 }, { op: 'get', id: 2 }, { op: 'caminho', dt: 0.5 }, { op: 'get', id: 2 },
+     { op: 'caminho_ir', id: 3, x: 45, y: 15, vel: 20 },
+     { op: 'pos', id: 2, x: 5, y: 5 }, { op: 'caminho', dt: 0.5 }, { op: 'get', id: 2 }, { op: 'pos', id: 2, x: 45, y: 5 }, { op: 'caminho', dt: 0.5 }, { op: 'get', id: 2 },
+     { op: 'pos', id: 2, x: 45, y: 15 }, { op: 'caminho', dt: 0.5 }, { op: 'get', id: 2 }, { op: 'caminho', dt: 0.5 },
+     { op: 'caminho_ir', id: 2, x: 25, y: 5, vel: 20 }, { op: 'caminho_parar', id: 2 }, { op: 'get', id: 2 },
+     { op: 'caminho_ir', id: 2, x: 5, y: 5, vel: -3 }, { op: 'get', id: 2 }, { op: 'caminho_parar', id: 3 }]],
   ['serializer_ids_e_contador', 'Entidades sem id recebem o próximo; id explícito sobe o contador; carregar zera as marcações de remoção.',
     [cr({ nome: 'antes' }), { op: 'destroy', id: 1 },
      { op: 'carregar', dados: { formato: 1, entidades: [{ nome: 'a' }, { id: 7, nome: 'b' }, { nome: 'c' }] } },
