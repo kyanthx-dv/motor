@@ -4,7 +4,7 @@
 //   node tests/gerar-vetores.js --verificar <pasta>     regenera na memória e compara com o que está em <pasta>
 // Erros são comparados por CÓDIGO (tabela abaixo), nunca pela mensagem em português.
 const fs = require('fs'), vm = require('vm'), path = require('path');
-for (const f of ['events', 'scene', 'variaveis', 'listas', 'serializer', 'systems/hierarquia', 'systems/animacao', 'systems/camera', 'systems/tiles', 'systems/caminho', 'systems/fisica'])
+for (const f of ['events', 'scene', 'variaveis', 'listas', 'serializer', 'systems/hierarquia', 'systems/animacao', 'systems/camera', 'systems/tiles', 'systems/caminho', 'systems/fisica', 'systems/controles', 'systems/ui', 'systems/scripts', 'engine'])
   vm.runInThisContext(fs.readFileSync(path.join(__dirname, '..', 'core', f + '.js'), 'utf8'));
 const C = globalThis.Core;
 
@@ -12,6 +12,7 @@ const C = globalThis.Core;
 const CODIGOS = [
   [/Animacao ".*": quadros precisa/, 'animacao_quadros_invalido'],
   [/Animacao ".*": fps precisa ser maior/, 'animacao_fps_invalido'],
+  [/^passo\(dt\): dt precisa/, 'passo_dt_invalido'],
   [/^tile -?[\d.]+ fora da paleta/, 'tile_fora_da_paleta'],
   [/^nome de variável inválido/, 'variavel_nome_invalido'],
   [/^variável já declarada/, 'variavel_ja_declarada'],
@@ -100,6 +101,8 @@ function executar(s, p, V, L, eng) {
     case 'tile_mascara': return C.Tiles.mascara(ent(p.id).Tiles, p.c, p.r);
     case 'caminho_achar': return J(C.Caminho.achar(s, p.de, p.para, p.opcoes));
     case 'caminho_ir': return C.Caminho.ir(s, ent(p.id), p.x, p.y, p.vel, p.opcoes);
+    case 'passo': eng.passo(p.dt); return null;
+    case 'passos_tempo': return { passos: eng.passos, tempo: eng.tempo };
     case 'fisica': C.Systems.fisica(s, p.dt, ctx()); return null;
     case 'pos': ent(p.id).Transform.x = p.x; ent(p.id).Transform.y = p.y; return null;
     case 'caminho_parar': C.Caminho.parar(ent(p.id)); return null;
@@ -108,8 +111,11 @@ function executar(s, p, V, L, eng) {
   }
 }
 function gravar(nome, descricao, passos) {
-  const s = new C.Scene(), log = [];
-  const eng = { scene: s, events: { emit: (n, d) => log.push([n, J(d)]) }, aleatorio: () => 0 };
+  const log = [];
+  let s, eng;
+  if (nome.startsWith('passo_')) {   // cenários do loop: usam o Engine REAL (ordem de sistemas, px/py, flush)
+    eng = new C.Engine({}); eng.events.emit = (n, d) => log.push([n, J(d)]); s = eng.scene;
+  } else { s = new C.Scene(); eng = { scene: s, events: { emit: (n, d) => log.push([n, J(d)]) }, aleatorio: () => 0 }; }
   const V = new C.Variaveis(eng), L = new C.Listas(eng);
   return { nome, descricao, passos: passos.map(p => {
     const r = { ...p };
@@ -392,6 +398,23 @@ const CENARIOS = [
   ['fisica_modelo_oculto_no_jogo', 'Com jogando=true entidades com Modelo ficam fora da física.',
     [corpo('a', 0, 0, { raio: 10, massa: 1 }, [10, 0]), cr({ nome: 'molde', Modelo: {}, Transform: { x: 5, y: 0 }, Velocity: { vx: -10, vy: 0 }, Body: { raio: 10, massa: 1 } }),
      { op: 'jogar', valor: true }, ...F(2), { op: 'get', id: 1 }, { op: 'get', id: 2 }, { op: 'jogar', valor: false }, ...F(1), { op: 'get', id: 1 }, { op: 'get', id: 2 }]],
+  ['passo_ordem_dos_sistemas', 'Engine.passo: jogando vira true, px/py guardam a posição anterior, sistemas rodam na ordem (hierarquia, física, hierarquia, animação, câmera) e o flush remove marcados no fim.',
+    [GRAV, corpo('chao', 100, 100, { w: 400, h: 20, massa: 0 }), corpo('heroi', 100, 20, { raio: 5, massa: 1, elasticidade: 0.3 }, [10, 0]),
+     cr({ nome: 'chapeu', Transform: { x: 0, y: 0 }, Pai: { id: 2, dx: 0, dy: -8 } }),
+     cr({ nome: 'anim', Animacao: { atual: 'a', animacoes: { a: { quadros: 4, fps: 10 } } } }),
+     cr({ nome: 'lixo' }), { op: 'destroy', id: 5 },
+     { op: 'estado', valor: { gravidade: { x: 0, y: 600 }, camera: { x: 0, y: 0, zoom: 1, seguir: 'heroi', suavizar: 8 } } },
+     { op: 'passo', dt: 1 / 60 }, { op: 'get', id: 2 }, { op: 'get', id: 3 }, { op: 'get', id: 4 }, { op: 'query', comp: [] },
+     ...Array.from({ length: 40 }, () => ({ op: 'passo', dt: 1 / 60 })), { op: 'get', id: 2 }, { op: 'get', id: 3 }, { op: 'get', id: 4 }, { op: 'ler_estado' }, { op: 'passos_tempo' }]],
+  ['passo_caminho_e_colisores', 'Passo completo: o sistema tiles cria colisores, caminho dá velocidade, a física move e respeita as paredes; ao chegar emite chegou.',
+    [mapa([0,0,0,0,0, 0,1,1,1,0, 0,0,0,0,0, 0,0,0,0,0]), corpo('npc', 5, 15, { raio: 3, massa: 1, semGravidade: true, elasticidade: 0 }, [0, 0]),
+     { op: 'caminho_ir', id: 2, x: 45, y: 15, vel: 60 }, ...Array.from({ length: 70 }, () => ({ op: 'passo', dt: 1 / 60 })),
+     { op: 'get', id: 2 }, { op: 'query', comp: ['Tile'] }, { op: 'passos_tempo' }]],
+  ['passo_dt_invalido', 'passo recusa dt que não seja número finito maior que 0 e não muda nada.',
+    [corpo('a', 0, 0, { raio: 3, massa: 1 }, [10, 0]), { op: 'passo', dt: 0 }, { op: 'passo', dt: -1 }, { op: 'get', id: 1 }, { op: 'passos_tempo' }, { op: 'passo', dt: 0.5 }, { op: 'get', id: 1 }, { op: 'passos_tempo' }]],
+  ['passo_modelo_e_jogando', 'O passo liga jogando: Modelo fica fora de tudo (sem px/py, sem movimento); depois do passo continua ligado.',
+    [cr({ nome: 'molde', Modelo: {}, Transform: { x: 0, y: 0 }, Velocity: { vx: 10, vy: 0 }, Body: { raio: 2, massa: 1 } }), corpo('vivo', 50, 0, { raio: 2, massa: 1 }, [10, 0]),
+     { op: 'passo', dt: 0.1 }, { op: 'get', id: 1 }, { op: 'get', id: 2 }, { op: 'query', comp: ['Transform'] }]],
   ['serializer_ids_e_contador', 'Entidades sem id recebem o próximo; id explícito sobe o contador; carregar zera as marcações de remoção.',
     [cr({ nome: 'antes' }), { op: 'destroy', id: 1 },
      { op: 'carregar', dados: { formato: 1, entidades: [{ nome: 'a' }, { id: 7, nome: 'b' }, { nome: 'c' }] } },
