@@ -4,7 +4,7 @@
 //   node tests/gerar-vetores.js --verificar <pasta>     regenera na memória e compara com o que está em <pasta>
 // Erros são comparados por CÓDIGO (tabela abaixo), nunca pela mensagem em português.
 const fs = require('fs'), vm = require('vm'), path = require('path');
-for (const f of ['events', 'scene', 'variaveis', 'listas', 'serializer', 'systems/hierarquia', 'systems/animacao', 'systems/camera', 'systems/tiles', 'systems/caminho'])
+for (const f of ['events', 'scene', 'variaveis', 'listas', 'serializer', 'systems/hierarquia', 'systems/animacao', 'systems/camera', 'systems/tiles', 'systems/caminho', 'systems/fisica'])
   vm.runInThisContext(fs.readFileSync(path.join(__dirname, '..', 'core', f + '.js'), 'utf8'));
 const C = globalThis.Core;
 
@@ -100,6 +100,7 @@ function executar(s, p, V, L, eng) {
     case 'tile_mascara': return C.Tiles.mascara(ent(p.id).Tiles, p.c, p.r);
     case 'caminho_achar': return J(C.Caminho.achar(s, p.de, p.para, p.opcoes));
     case 'caminho_ir': return C.Caminho.ir(s, ent(p.id), p.x, p.y, p.vel, p.opcoes);
+    case 'fisica': C.Systems.fisica(s, p.dt, ctx()); return null;
     case 'pos': ent(p.id).Transform.x = p.x; ent(p.id).Transform.y = p.y; return null;
     case 'caminho_parar': C.Caminho.parar(ent(p.id)); return null;
     case 'caminho': C.Systems.caminho(s, p.dt, ctx()); return null;
@@ -124,6 +125,9 @@ const cr = dados => ({ op: 'create', dados });
 const attrs = n => { const o = {}; for (let i = 0; i < n; i++) o['k' + i] = i; return o; };
 const mapa = (dados, extra = {}) => cr({ nome: 'mapa', Transform: { x: 0, y: 0 }, Tiles: { tamanho: 10, colunas: 5, linhas: 4, paleta: [{ cor: 'g', solido: true }, { cor: 'a' }], dados, ...extra } });
 const L0 = [0,0,0,0,0, 0,1,1,0,0, 0,0,0,0,0, 1,1,0,2,1];
+const corpo = (nome, x, y, Body, vel) => cr({ nome, Transform: { x, y }, ...(vel ? { Velocity: { vx: vel[0], vy: vel[1] } } : {}), Body });
+const F = (n, dt = 1 / 60) => Array.from({ length: n }, () => ({ op: 'fisica', dt }));
+const GRAV = { op: 'estado', valor: { gravidade: { x: 0, y: 600 } } };
 const CENARIOS = [
   ['create_ids_automaticos', 'Sem id usa o próximo; nome ausente vira texto vazio.',
     [cr({ nome: 'a' }), cr({ nome: 'b', Transform: { x: 1, y: 2 } }), cr({})]],
@@ -349,6 +353,45 @@ const CENARIOS = [
      { op: 'pos', id: 2, x: 45, y: 15 }, { op: 'caminho', dt: 0.5 }, { op: 'get', id: 2 }, { op: 'caminho', dt: 0.5 },
      { op: 'caminho_ir', id: 2, x: 25, y: 5, vel: 20 }, { op: 'caminho_parar', id: 2 }, { op: 'get', id: 2 },
      { op: 'caminho_ir', id: 2, x: 5, y: 5, vel: -3 }, { op: 'get', id: 2 }, { op: 'caminho_parar', id: 3 }]],
+  ['fisica_gravidade_e_chao', 'Bola cai com gravidade, quica no chão fixo (retângulo massa 0) e emite colisao nos dois sentidos, uma vez por par a cada passo.',
+    [GRAV, corpo('bola', 100, 20, { raio: 5, massa: 1, elasticidade: 0.5 }, [0, 0]), corpo('chao', 100, 100, { w: 400, h: 20, massa: 0 }),
+     ...F(40), { op: 'get', id: 1 }, ...F(40), { op: 'get', id: 1 }, ...F(80), { op: 'get', id: 1 }]],
+  ['fisica_retangulos_empilhados', 'Duas caixas caem sobre o chão e se empilham (iterações de resolução); massa diferente muda quem é empurrado.',
+    [GRAV, corpo('chao', 100, 100, { w: 400, h: 20, massa: 0 }), corpo('a', 100, 80, { w: 20, h: 20, massa: 1, elasticidade: 0 }, [0, 0]), corpo('b', 100, 55, { w: 20, h: 20, massa: 5, elasticidade: 0 }, [0, 0]),
+     ...F(30), { op: 'get', id: 2 }, { op: 'get', id: 3 }, ...F(120), { op: 'get', id: 2 }, { op: 'get', id: 3 }]],
+  ['fisica_circulo_retangulo', 'Círculo contra retângulo: normal da quina, e centro dentro do retângulo sai pela face mais próxima.',
+    [corpo('c1', 0, 0, { raio: 10, massa: 1, elasticidade: 1 }, [50, 30]), corpo('r1', 14, 14, { w: 20, h: 20, massa: 0 }),
+     corpo('c2', 100, 100, { raio: 4, massa: 1, elasticidade: 0.2 }, [0, 0]), corpo('r2', 102, 99, { w: 40, h: 40, massa: 3, elasticidade: 0.2 }, [0, 0]),
+     ...F(5), { op: 'get', id: 1 }, { op: 'get', id: 3 }, { op: 'get', id: 4 }]],
+  ['fisica_circulo_circulo', 'Choque frontal entre círculos com massas diferentes e elasticidade mínima entre os dois; centros iguais usam normal (1,0).',
+    [corpo('a', 0, 0, { raio: 10, massa: 1, elasticidade: 0.9 }, [100, 0]), corpo('b', 25, 0, { raio: 10, massa: 4, elasticidade: 0.4 }, [-20, 0]),
+     corpo('c', 200, 200, { raio: 5, massa: 1 }, [0, 0]), corpo('d', 200, 200, { raio: 5, massa: 1 }, [0, 0]),
+     ...F(10), { op: 'get', id: 1 }, { op: 'get', id: 2 }, { op: 'get', id: 3 }, { op: 'get', id: 4 }]],
+  ['fisica_poligono_sat', 'Polígono convexo (triângulo) contra retângulo e círculo por eixos separadores; polígono fixo e polígono móvel.',
+    [corpo('tri', 0, 0, { forma: 'poligono', pontos: [[0, -15], [15, 10], [-15, 10]], massa: 0 }),
+     corpo('cx', 3, -8, { raio: 6, massa: 1, elasticidade: 0 }, [0, 0]), corpo('rx', 40, 0, { w: 14, h: 14, massa: 1, elasticidade: 0 }, [-60, 0]),
+     corpo('p2', 100, 0, { forma: 'poligono', pontos: [[-10, -10], [10, -10], [10, 10], [-10, 10]], massa: 2, elasticidade: 0.5 }, [-80, 0]), corpo('p3', 80, 0, { forma: 'poligono', pontos: [[-5, -5], [5, -5], [0, 8]], massa: 1, elasticidade: 0.5 }, [0, 0]),
+     ...F(6), { op: 'get', id: 2 }, { op: 'get', id: 3 }, { op: 'get', id: 4 }, { op: 'get', id: 5 }]],
+  ['fisica_sensor_gatilho', 'Sensor não empurra, só emite gatilho (para o sensor); dois sensores se ignoram; corpo fixo contra fixo não gera nada.',
+    [corpo('zona', 50, 50, { w: 40, h: 40, massa: 0, sensor: true }), corpo('zona2', 55, 50, { w: 40, h: 40, massa: 0, sensor: true }),
+     corpo('heroi', 50, 50, { raio: 5, massa: 1 }, [0, 0]), corpo('p1', 0, 0, { w: 10, h: 10, massa: 0 }), corpo('p2', 2, 2, { w: 10, h: 10, massa: 0 }),
+     ...F(2), { op: 'get', id: 3 }]],
+  ['fisica_camadas', 'Body.camada e Body.colide: só colidem se cada um aceita a camada do outro (sem lista = todas).',
+    [corpo('a', 0, 0, { raio: 10, massa: 1, camada: 'jogador', colide: ['chao'] }, [0, 0]), corpo('b', 5, 0, { raio: 10, massa: 1, camada: 'inimigo' }, [0, 0]),
+     corpo('c', 100, 0, { raio: 10, massa: 1, camada: 'jogador', colide: ['inimigo'] }, [0, 0]), corpo('d', 105, 0, { raio: 10, massa: 1, camada: 'inimigo', colide: ['jogador'] }, [0, 0]),
+     corpo('e', 200, 0, { raio: 10, massa: 1 }, [0, 0]), corpo('f', 205, 0, { raio: 10, massa: 1, colide: ['padrao'] }, [0, 0]),
+     ...F(3), { op: 'get', id: 1 }, { op: 'get', id: 2 }, { op: 'get', id: 3 }, { op: 'get', id: 4 }, { op: 'get', id: 5 }, { op: 'get', id: 6 }]],
+  ['fisica_repouso_e_amortecimento', 'Abaixo de 25 px/s a colisão não quica (REPOUSO); amortecimento reduz a velocidade; semGravidade ignora gravidade; entidade sem Body só anda.',
+    [GRAV, corpo('chao', 0, 50, { w: 200, h: 20, massa: 0 }), corpo('lento', 0, 38, { raio: 5, massa: 1, elasticidade: 1 }, [0, 20]),
+     corpo('rapido', 50, 38, { raio: 5, massa: 1, elasticidade: 1 }, [0, 200]), corpo('atrito', -50, -100, { raio: 5, massa: 1, amortecimento: 2 }, [100, 0]),
+     corpo('leve', -80, -100, { raio: 5, massa: 1, semGravidade: true }, [10, 10]), cr({ nome: 'fantasma', Transform: { x: 0, y: -200 }, Velocity: { vx: 30, vy: -30 } }),
+     ...F(12), { op: 'get', id: 2 }, { op: 'get', id: 3 }, { op: 'get', id: 4 }, { op: 'get', id: 5 }, { op: 'get', id: 6 }]],
+  ['fisica_velocidade_maxima_e_tunneling', 'Velocidade é limitada a 1600; subpassos impedem atravessar parede fina mesmo em alta velocidade.',
+    [corpo('parede', 100, 0, { w: 4, h: 200, massa: 0 }), corpo('bala', 0, 0, { raio: 3, massa: 1, elasticidade: 0 }, [5000, 0]),
+     ...F(1), { op: 'get', id: 2 }, ...F(2), { op: 'get', id: 2 }, ...F(4), { op: 'get', id: 2 }]],
+  ['fisica_modelo_oculto_no_jogo', 'Com jogando=true entidades com Modelo ficam fora da física.',
+    [corpo('a', 0, 0, { raio: 10, massa: 1 }, [10, 0]), cr({ nome: 'molde', Modelo: {}, Transform: { x: 5, y: 0 }, Velocity: { vx: -10, vy: 0 }, Body: { raio: 10, massa: 1 } }),
+     { op: 'jogar', valor: true }, ...F(2), { op: 'get', id: 1 }, { op: 'get', id: 2 }, { op: 'jogar', valor: false }, ...F(1), { op: 'get', id: 1 }, { op: 'get', id: 2 }]],
   ['serializer_ids_e_contador', 'Entidades sem id recebem o próximo; id explícito sobe o contador; carregar zera as marcações de remoção.',
     [cr({ nome: 'antes' }), { op: 'destroy', id: 1 },
      { op: 'carregar', dados: { formato: 1, entidades: [{ nome: 'a' }, { id: 7, nome: 'b' }, { nome: 'c' }] } },
