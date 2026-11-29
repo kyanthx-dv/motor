@@ -101,6 +101,7 @@ function executar(s, p, V, L, eng) {
     case 'tile_mascara': return C.Tiles.mascara(ent(p.id).Tiles, p.c, p.r);
     case 'caminho_achar': return J(C.Caminho.achar(s, p.de, p.para, p.opcoes));
     case 'caminho_ir': return C.Caminho.ir(s, ent(p.id), p.x, p.y, p.vel, p.opcoes);
+    case 'eixos': eng._eixos = { x: p.x, y: p.y }; return null;
     case 'passo': eng.passo(p.dt); return null;
     case 'passos_tempo': return { passos: eng.passos, tempo: eng.tempo };
     case 'fisica': C.Systems.fisica(s, p.dt, ctx()); return null;
@@ -115,6 +116,9 @@ function gravar(nome, descricao, passos) {
   let s, eng;
   if (nome.startsWith('passo_')) {   // cenários do loop: usam o Engine REAL (ordem de sistemas, px/py, flush)
     eng = new C.Engine({}); eng.events.emit = (n, d) => log.push([n, J(d)]); s = eng.scene;
+    const semInput = new Function('return ' + /const SEM_INPUT = (.*);\n/.exec(fs.readFileSync(path.join(__dirname, '..', 'core', 'engine.js'), 'utf8'))[1])()();
+    eng._eixos = { x: 0, y: 0 };
+    eng.input = { poll: () => { const r = semInput; r.axes = { x: eng._eixos.x, y: eng._eixos.y }; return r; } };
   } else { s = new C.Scene(); eng = { scene: s, events: { emit: (n, d) => log.push([n, J(d)]) }, aleatorio: () => 0 }; }
   const V = new C.Variaveis(eng), L = new C.Listas(eng);
   return { nome, descricao, passos: passos.map(p => {
@@ -133,6 +137,7 @@ const mapa = (dados, extra = {}) => cr({ nome: 'mapa', Transform: { x: 0, y: 0 }
 const L0 = [0,0,0,0,0, 0,1,1,0,0, 0,0,0,0,0, 1,1,0,2,1];
 const corpo = (nome, x, y, Body, vel) => cr({ nome, Transform: { x, y }, ...(vel ? { Velocity: { vx: vel[0], vy: vel[1] } } : {}), Body });
 const F = (n, dt = 1 / 60) => Array.from({ length: n }, () => ({ op: 'fisica', dt }));
+const GRAV0 = { op: 'estado', valor: { gravidade: { x: 0, y: 0 } } };
 const GRAV = { op: 'estado', valor: { gravidade: { x: 0, y: 600 } } };
 const CENARIOS = [
   ['create_ids_automaticos', 'Sem id usa o próximo; nome ausente vira texto vazio.',
@@ -340,7 +345,7 @@ const CENARIOS = [
   ['tiles_colisores', 'O sistema gera 1 colisor por sequência horizontal de células sólidas (entidades _tile) uma única vez; pintar refaz os colisores.',
     [mapa(L0), { op: 'tiles' }, { op: 'query', comp: ['Tile'] }, { op: 'get', id: 2 }, { op: 'get', id: 3 }, { op: 'get', id: 1 },
      { op: 'tiles' }, { op: 'query', comp: ['Tile'] },
-     { op: 'tile_definir', id: 1, x: 35, y: 5, k: 1 }, { op: 'query', comp: ['Tile'] }, { op: 'get', id: 6 },
+     { op: 'tile_definir', id: 1, x: 35, y: 5, k: 1 }, { op: 'query', comp: ['Tile'] }, { op: 'get', id: 5 },
      { op: 'tile_definir', id: 1, x: 5, y: 15, k: 0 }, { op: 'query', comp: ['Tile'] }, { op: 'flush' }, { op: 'query', comp: ['Tile'] }, { op: 'serializar' }]],
   ['caminho_achar', 'A*: rota alisada em coordenadas do mundo; destino em parede vai à célula livre próxima; origem em parede ou sem caminho = null; raio dá folga.',
     [mapa([0,0,0,0,0, 0,1,1,1,0, 0,0,0,0,0, 0,0,0,0,0]),
@@ -386,12 +391,12 @@ const CENARIOS = [
     [corpo('a', 0, 0, { raio: 10, massa: 1, camada: 'jogador', colide: ['chao'] }, [0, 0]), corpo('b', 5, 0, { raio: 10, massa: 1, camada: 'inimigo' }, [0, 0]),
      corpo('c', 100, 0, { raio: 10, massa: 1, camada: 'jogador', colide: ['inimigo'] }, [0, 0]), corpo('d', 105, 0, { raio: 10, massa: 1, camada: 'inimigo', colide: ['jogador'] }, [0, 0]),
      corpo('e', 200, 0, { raio: 10, massa: 1 }, [0, 0]), corpo('f', 205, 0, { raio: 10, massa: 1, colide: ['padrao'] }, [0, 0]),
-     ...F(3), { op: 'get', id: 1 }, { op: 'get', id: 2 }, { op: 'get', id: 3 }, { op: 'get', id: 4 }, { op: 'get', id: 5 }, { op: 'get', id: 6 }]],
+     ...F(3), { op: 'get', id: 1 }, { op: 'get', id: 2 }, { op: 'get', id: 3 }, { op: 'get', id: 4 }, { op: 'get', id: 5 }, { op: 'get', id: 5 }]],
   ['fisica_repouso_e_amortecimento', 'Abaixo de 25 px/s a colisão não quica (REPOUSO); amortecimento reduz a velocidade; semGravidade ignora gravidade; entidade sem Body só anda.',
     [GRAV, corpo('chao', 0, 50, { w: 200, h: 20, massa: 0 }), corpo('lento', 0, 38, { raio: 5, massa: 1, elasticidade: 1 }, [0, 20]),
      corpo('rapido', 50, 38, { raio: 5, massa: 1, elasticidade: 1 }, [0, 200]), corpo('atrito', -50, -100, { raio: 5, massa: 1, amortecimento: 2 }, [100, 0]),
      corpo('leve', -80, -100, { raio: 5, massa: 1, semGravidade: true }, [10, 10]), cr({ nome: 'fantasma', Transform: { x: 0, y: -200 }, Velocity: { vx: 30, vy: -30 } }),
-     ...F(12), { op: 'get', id: 2 }, { op: 'get', id: 3 }, { op: 'get', id: 4 }, { op: 'get', id: 5 }, { op: 'get', id: 6 }]],
+     ...F(12), { op: 'get', id: 2 }, { op: 'get', id: 3 }, { op: 'get', id: 4 }, { op: 'get', id: 5 }, { op: 'get', id: 5 }]],
   ['fisica_velocidade_maxima_e_tunneling', 'Velocidade é limitada a 1600; subpassos impedem atravessar parede fina mesmo em alta velocidade.',
     [corpo('parede', 100, 0, { w: 4, h: 200, massa: 0 }), corpo('bala', 0, 0, { raio: 3, massa: 1, elasticidade: 0 }, [5000, 0]),
      ...F(1), { op: 'get', id: 2 }, ...F(2), { op: 'get', id: 2 }, ...F(4), { op: 'get', id: 2 }]],
@@ -415,6 +420,21 @@ const CENARIOS = [
   ['passo_modelo_e_jogando', 'O passo liga jogando: Modelo fica fora de tudo (sem px/py, sem movimento); depois do passo continua ligado.',
     [cr({ nome: 'molde', Modelo: {}, Transform: { x: 0, y: 0 }, Velocity: { vx: 10, vy: 0 }, Body: { raio: 2, massa: 1 } }), corpo('vivo', 50, 0, { raio: 2, massa: 1 }, [10, 0]),
      { op: 'passo', dt: 0.1 }, { op: 'get', id: 1 }, { op: 'get', id: 2 }, { op: 'query', comp: ['Transform'] }]],
+  ['passo_controles', 'Controller+Velocity aceleram pelos eixos (aceleração padrão 1500, velMax padrão 300), a velocidade é limitada sem mudar a direção; quem não tem os dois componentes é ignorado.',
+    [cr({ nome: 'p1', Transform: { x: 0, y: 0 }, Velocity: { vx: 0, vy: 0 }, Controller: { aceleracao: 1000, velMax: 100 } }),
+     cr({ nome: 'p2', Transform: { x: 0, y: 50 }, Velocity: { vx: 0, vy: 0 }, Controller: {} }),
+     cr({ nome: 'sem_vel', Transform: { x: 0, y: 100 }, Controller: {} }), cr({ nome: 'sem_ctrl', Transform: { x: 0, y: 150 }, Velocity: { vx: 5, vy: 5 } }),
+     { op: 'eixos', x: 1, y: 0 }, ...Array.from({ length: 10 }, () => ({ op: 'passo', dt: 1 / 60 })), { op: 'get', id: 1 }, { op: 'get', id: 2 }, { op: 'get', id: 3 }, { op: 'get', id: 4 },
+     { op: 'eixos', x: 1, y: 1 }, ...Array.from({ length: 30 }, () => ({ op: 'passo', dt: 1 / 60 })), { op: 'get', id: 1 }, { op: 'get', id: 2 },
+     { op: 'eixos', x: 0, y: 0 }, ...Array.from({ length: 5 }, () => ({ op: 'passo', dt: 1 / 60 })), { op: 'get', id: 1 }]],
+  ['passo_jogo_top_down', 'Jogo de cima: jogador com Controller anda pelos eixos entre paredes fixas, a física o segura, sensores (moedas) emitem gatilho e a câmera segue.',
+    [GRAV0, corpo('parede_n', 200, -10, { w: 400, h: 20, massa: 0 }), corpo('parede_s', 200, 310, { w: 400, h: 20, massa: 0 }), corpo('parede_o', -10, 150, { w: 20, h: 320, massa: 0 }), corpo('parede_l', 410, 150, { w: 20, h: 320, massa: 0 }),
+     cr({ nome: 'jogador', Transform: { x: 50, y: 50 }, Velocity: { vx: 0, vy: 0 }, Body: { raio: 8, massa: 1, amortecimento: 6 }, Controller: { aceleracao: 1200, velMax: 140 } }),
+     corpo('moeda1', 150, 50, { raio: 6, massa: 0, sensor: true }), corpo('moeda2', 150, 150, { raio: 6, massa: 0, sensor: true }),
+     { op: 'estado', valor: { camera: { x: 200, y: 150, zoom: 1, seguir: 'jogador', suavizar: 6 } } },
+     { op: 'eixos', x: 1, y: 0 }, ...Array.from({ length: 60 }, () => ({ op: 'passo', dt: 1 / 60 })), { op: 'get', id: 5 },
+     { op: 'eixos', x: 0, y: 1 }, ...Array.from({ length: 90 }, () => ({ op: 'passo', dt: 1 / 60 })), { op: 'get', id: 5 },
+     { op: 'eixos', x: -1, y: -1 }, ...Array.from({ length: 200 }, () => ({ op: 'passo', dt: 1 / 60 })), { op: 'get', id: 5 }, { op: 'ler_estado' }]],
   ['serializer_ids_e_contador', 'Entidades sem id recebem o próximo; id explícito sobe o contador; carregar zera as marcações de remoção.',
     [cr({ nome: 'antes' }), { op: 'destroy', id: 1 },
      { op: 'carregar', dados: { formato: 1, entidades: [{ nome: 'a' }, { id: 7, nome: 'b' }, { nome: 'c' }] } },
