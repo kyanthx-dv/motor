@@ -4,7 +4,7 @@
 //   node tests/gerar-vetores.js --verificar <pasta>     regenera na memória e compara com o que está em <pasta>
 // Erros são comparados por CÓDIGO (tabela abaixo), nunca pela mensagem em português.
 const fs = require('fs'), vm = require('vm'), path = require('path');
-for (const f of ['events', 'scene', 'variaveis', 'listas', 'serializer', 'systems/hierarquia', 'systems/animacao', 'systems/camera', 'systems/tiles', 'systems/caminho', 'systems/fisica', 'systems/controles', 'systems/ui', 'systems/scripts', 'engine'])
+for (const f of ['events', 'scene', 'variaveis', 'listas', 'serializer', 'systems/hierarquia', 'systems/animacao', 'systems/camera', 'systems/tiles', 'systems/caminho', 'systems/fisica', 'systems/controles', 'systems/tempo', 'systems/ui', 'systems/scripts', 'engine'])
   vm.runInThisContext(fs.readFileSync(path.join(__dirname, '..', 'core', f + '.js'), 'utf8'));
 const C = globalThis.Core;
 
@@ -13,6 +13,11 @@ const CODIGOS = [
   [/Animacao ".*": quadros precisa/, 'animacao_quadros_invalido'],
   [/Animacao ".*": fps precisa ser maior/, 'animacao_fps_invalido'],
   [/^passo\(dt\): dt precisa/, 'passo_dt_invalido'],
+  [/^depois\(segundos, fn\): segundos/, 'tempo_segundos_invalido'],
+  [/^tween: ".*" precisa ser numérico/, 'tween_campo_invalido'],
+  [/^tween: valor precisa/, 'tween_valor_invalido'],
+  [/^tween: duração precisa/, 'tween_duracao_invalida'],
+  [/^tween: curva desconhecida/, 'tween_curva_invalida'],
   [/^tile -?[\d.]+ fora da paleta/, 'tile_fora_da_paleta'],
   [/^nome de variável inválido/, 'variavel_nome_invalido'],
   [/^variável já declarada/, 'variavel_ja_declarada'],
@@ -101,6 +106,8 @@ function executar(s, p, V, L, eng) {
     case 'tile_mascara': return C.Tiles.mascara(ent(p.id).Tiles, p.c, p.r);
     case 'caminho_achar': return J(C.Caminho.achar(s, p.de, p.para, p.opcoes));
     case 'caminho_ir': return C.Caminho.ir(s, ent(p.id), p.x, p.y, p.vel, p.opcoes);
+    case 'depois': eng.ctx.depois(p.seg, () => eng.events.emit('tempo', { token: p.token })); return null;
+    case 'tween': eng.ctx.tween(ent(p.id)[p.comp], p.campo, p.valor, p.dur, p.curva, p.fim === undefined ? undefined : () => eng.events.emit('tempo', { token: p.fim })); return null;
     case 'eixos': eng._eixos = { x: p.x, y: p.y }; return null;
     case 'passo': eng.passo(p.dt); return null;
     case 'passos_tempo': return { passos: eng.passos, tempo: eng.tempo };
@@ -435,6 +442,25 @@ const CENARIOS = [
      { op: 'eixos', x: 1, y: 0 }, ...Array.from({ length: 60 }, () => ({ op: 'passo', dt: 1 / 60 })), { op: 'get', id: 5 },
      { op: 'eixos', x: 0, y: 1 }, ...Array.from({ length: 90 }, () => ({ op: 'passo', dt: 1 / 60 })), { op: 'get', id: 5 },
      { op: 'eixos', x: -1, y: -1 }, ...Array.from({ length: 200 }, () => ({ op: 'passo', dt: 1 / 60 })), { op: 'get', id: 5 }, { op: 'ler_estado' }]],
+  ['passo_tempo_depois', 'depois(seg, fn): dispara no passo em que o tempo acumulado chega a seg (tolerância 1e-9), na ordem de criação; seg 0 dispara no próximo passo; erros de argumento não agendam nada.',
+    [cr({ nome: 'a', Transform: { x: 0, y: 0 } }),
+     { op: 'depois', seg: 0.1, token: 1 }, { op: 'depois', seg: 0, token: 2 }, { op: 'depois', seg: 0.1, token: 3 }, { op: 'depois', seg: 1 / 60, token: 4 },
+     { op: 'depois', seg: -1, token: 9 }, { op: 'depois', seg: NaN, token: 9 }, { op: 'depois', seg: Infinity, token: 9 },
+     ...Array.from({ length: 12 }, () => ({ op: 'passo', dt: 1 / 60 })), { op: 'depois', seg: 0.05, token: 5 }, ...Array.from({ length: 4 }, () => ({ op: 'passo', dt: 1 / 60 })), { op: 'passos_tempo' }]],
+  ['passo_tempo_tween', 'tween anima um campo numérico: curvas linear/entrada/saida/suave, substituição no mesmo campo (o fim antigo nunca dispara), duração 0 aplica já e dispara o fim no próximo passo, validações.',
+    [cr({ nome: 'a', Transform: { x: 0, y: 0 }, Velocity: { vx: 0, vy: 0 } }), cr({ nome: 'b', Transform: { x: 100, y: 0 }, Sprite: { opacidade: 1 } }),
+     { op: 'tween', id: 1, comp: 'Transform', campo: 'x', valor: 60, dur: 0.5, curva: 'linear', fim: 11 },
+     { op: 'tween', id: 1, comp: 'Transform', campo: 'y', valor: 30, dur: 0.25, curva: 'suave', fim: 12 },
+     { op: 'tween', id: 2, comp: 'Transform', campo: 'x', valor: 0, dur: 0.3, curva: 'entrada' },
+     { op: 'tween', id: 2, comp: 'Transform', campo: 'y', valor: 90, dur: 0.3, curva: 'saida', fim: 13 },
+     { op: 'tween', id: 2, comp: 'Sprite', campo: 'opacidade', valor: 0, dur: 0.2 },
+     ...Array.from({ length: 6 }, () => ({ op: 'passo', dt: 1 / 60 })), { op: 'get', id: 1 }, { op: 'get', id: 2 },
+     { op: 'tween', id: 1, comp: 'Transform', campo: 'x', valor: -20, dur: 0.1, fim: 14 },
+     { op: 'tween', id: 1, comp: 'Velocity', campo: 'vx', valor: 5, dur: 0, fim: 15 },
+     { op: 'get', id: 1 }, ...Array.from({ length: 30 }, () => ({ op: 'passo', dt: 1 / 60 })), { op: 'get', id: 1 }, { op: 'get', id: 2 },
+     { op: 'tween', id: 1, comp: 'Transform', campo: 'nada', valor: 1, dur: 1 }, { op: 'tween', id: 1, comp: 'Transform', campo: 'x', valor: NaN, dur: 1 },
+     { op: 'tween', id: 1, comp: 'Transform', campo: 'x', valor: 1, dur: -1 }, { op: 'tween', id: 1, comp: 'Transform', campo: 'x', valor: 1, dur: 1, curva: 'xyz' },
+     { op: 'tween', id: 1, comp: 'Transform', campo: 'x', valor: 1, dur: 0.1, curva: 'saida', fim: 16 }, { op: 'destroy', id: 1 }, ...Array.from({ length: 10 }, () => ({ op: 'passo', dt: 1 / 60 })), { op: 'passos_tempo' }]],
   ['serializer_ids_e_contador', 'Entidades sem id recebem o próximo; id explícito sobe o contador; carregar zera as marcações de remoção.',
     [cr({ nome: 'antes' }), { op: 'destroy', id: 1 },
      { op: 'carregar', dados: { formato: 1, entidades: [{ nome: 'a' }, { id: 7, nome: 'b' }, { nome: 'c' }] } },
